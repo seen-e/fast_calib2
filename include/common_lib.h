@@ -9,13 +9,11 @@ which is included as part of this source code package.
 #define COMMON_LIB_H
 #define PCL_NO_PRECOMPILE
 
-#include <pcl/io/pcd_io.h>
 #include <pcl/point_types.h>
 #include <pcl/segmentation/sac_segmentation.h>
 #include <pcl/filters/extract_indices.h>
 #include <pcl/common/transforms.h>
 #include <pcl/filters/passthrough.h>
-#include <pcl_conversions/pcl_conversions.h>
 #include <rclcpp/rclcpp.hpp>
 #include <pcl/filters/statistical_outlier_removal.h>
 #include <pcl/features/boundary.h>
@@ -335,67 +333,6 @@ void saveTargetHoleCenters(const pcl::PointCloud<pcl::PointXYZ>::Ptr& lidar_cent
     std::cout << BOLDGREEN << "[Record] Saved four pairs of target centers to " << BOLDWHITE << saveDir << "circle_center_record.txt" << RESET << std::endl;
 }
 
-// 保存单帧外参结果、彩色点云和 QR 检测图
-void saveCalibrationResults(const Params& params, const Eigen::Matrix4f& transformation, 
-     const pcl::PointCloud<pcl::PointXYZRGB>::Ptr& colored_cloud, const cv::Mat& img_input)
-{
-  if(colored_cloud->empty()) 
-  {
-    std::cerr << BOLDRED << "[saveCalibrationResults] Colored point cloud is empty!" << RESET << std::endl;
-    return;
-  }
-  std::string outputDir = params.output_path;
-  if (outputDir.back() != '/') outputDir += '/';
-  if (!ensureOutputDir(outputDir)) {
-    std::cerr << BOLDRED << "[saveCalibrationResults] Cannot create output dir: " << outputDir << RESET << std::endl;
-    return;
-  }
-
-  std::ofstream outFile(outputDir + "single_calib_result.txt");
-  if (outFile.is_open()) 
-  {
-    outFile << "# FAST-LIVO2 calibration format\n";
-    outFile << "cam_model: Pinhole\n";
-    outFile << "cam_width: " << img_input.cols << "\n";
-    outFile << "cam_height: " << img_input.rows << "\n";
-    outFile << "scale: 1.0\n";
-    outFile << "cam_fx: " << params.fx << "\n";
-    outFile << "cam_fy: " << params.fy << "\n";
-    outFile << "cam_cx: " << params.cx << "\n";
-    outFile << "cam_cy: " << params.cy << "\n";
-    outFile << "cam_d0: " << params.k1 << "\n";
-    outFile << "cam_d1: " << params.k2 << "\n";
-    outFile << "cam_d2: " << params.p1 << "\n";
-    outFile << "cam_d3: " << params.p2 << "\n";
-
-    outFile << "\nRcl: [" << std::fixed << std::setprecision(6);
-    outFile << std::setw(10) << transformation(0, 0) << ", " << std::setw(10) << transformation(0, 1) << ", " << std::setw(10) << transformation(0, 2) << ",\n";
-    outFile << "      " << std::setw(10) << transformation(1, 0) << ", " << std::setw(10) << transformation(1, 1) << ", " << std::setw(10) << transformation(1, 2) << ",\n";
-    outFile << "      " << std::setw(10) << transformation(2, 0) << ", " << std::setw(10) << transformation(2, 1) << ", " << std::setw(10) << transformation(2, 2) << "]\n";
-
-    outFile << "Pcl: [";
-    outFile << std::setw(10) << transformation(0, 3) << ", " << std::setw(10) << transformation(1, 3) << ", " << std::setw(10) << transformation(2, 3) << "]\n";
-
-    outFile.close();
-    std::cout << BOLDYELLOW << "[Result] Single-scene calibration results saved to " << BOLDWHITE << outputDir << "single_calib_result.txt" << RESET << std::endl;
-  } 
-  else
-  {
-    std::cerr << BOLDRED << "[Error] Failed to open single_calib_result.txt for writing!" << RESET << std::endl;
-  }
-  
-  if (pcl::io::savePCDFileASCII(outputDir + "colored_cloud.pcd", *colored_cloud) == 0) 
-  {
-    std::cout << BOLDYELLOW << "[Result] Saved colored point cloud to: " << BOLDWHITE << outputDir << "colored_cloud.pcd" << RESET << std::endl;
-  } 
-  else 
-  {
-    std::cerr << BOLDRED << "[Error] Failed to save colored point cloud to " << outputDir << "colored_cloud.pcd" << "!" << RESET << std::endl;
-  }
- 
-  imwrite(outputDir + "qr_detect.png", img_input);
-}
-
 // 将 4 个标定板中心按固定顺序排序，支持 camera 和 lidar 坐标输入
 void sortPatternCenters(pcl::PointCloud<pcl::PointXYZ>::Ptr pc,
                         pcl::PointCloud<pcl::PointXYZ>::Ptr v,
@@ -479,44 +416,7 @@ void sortPatternCenters(pcl::PointCloud<pcl::PointXYZ>::Ptr pc,
         point.z = z_new;
       }
     }
-
   }
-}
-
-void canonicalizePatternOrder(pcl::PointCloud<pcl::PointXYZ>::Ptr v,
-                              double width,
-                              double height)
-{
-  if (v->size() != 4) return;
-
-  auto edge = [&](int a, int b) {
-    const auto& p1 = v->points[a];
-    const auto& p2 = v->points[b];
-    return std::sqrt(std::pow(p1.x - p2.x, 2) +
-                     std::pow(p1.y - p2.y, 2) +
-                     std::pow(p1.z - p2.z, 2));
-  };
-
-  int best_k = 0;
-  double best_err = std::numeric_limits<double>::max();
-  for (int k = 0; k < 4; ++k) {
-    const double e01 = edge(k, (k + 1) % 4);
-    const double e12 = edge((k + 1) % 4, (k + 2) % 4);
-    const double err = std::abs(e01 - width) / width + std::abs(e12 - height) / height;
-    if (err < best_err) {
-      best_err = err;
-      best_k = k;
-    }
-  }
-
-  if (best_k == 0) return;
-
-  pcl::PointCloud<pcl::PointXYZ> rotated;
-  rotated.resize(4);
-  for (int i = 0; i < 4; ++i) {
-    rotated.points[i] = v->points[(i + best_k) % 4];
-  }
-  *v = rotated;
 }
 
 // 计算两个三维点之间的欧氏距离
@@ -601,10 +501,10 @@ class Square
  
       // Compute candidates centroid
       _center.x = _center.y = _center.z = 0;
-      for (const auto& candidate : candidates) {
-        _center.x += candidate.x;
-        _center.y += candidate.y;
-        _center.z += candidate.z;
+      for (std::size_t i = 0; i < candidates.size(); ++i) {
+        _center.x += candidates[i].x;
+        _center.y += candidates[i].y;
+        _center.z += candidates[i].z;
       }
  
       _center.x /= candidates.size();
@@ -637,8 +537,8 @@ class Square
       for(const auto& p : _candidates) candidates_cloud->push_back(p);
 
       // Check if candidates are at a reasonable distance from their centroid
-      for (const auto& candidate : _candidates) {
-        float d = distance(_center, candidate);
+      for (std::size_t i = 0; i < _candidates.size(); ++i) {
+        float d = distance(_center, _candidates[i]);
         // Check if distance from center to corner is close to half the diagonal length
         if (fabs(d - _target_diagonal / 2.) / (_target_diagonal / 2.) > GEOMETRY_TOLERANCE * 2.0) { // Loosened tolerance slightly
           return false;

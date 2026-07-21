@@ -1,29 +1,13 @@
-## Fast-Calib2
+# Bundled FAST-Calib2 components
 
-**Data collection**
+This directory contains the FAST-Calib2 components required by `calibutils`:
 
-```bash
-source install/setup.bash
+- the multi-scene camera-LiDAR rigid transform solver;
+- the in-memory ArUco and LiDAR calibration-board scene extractor.
 
-# Launch LiDAR driver
-ros2 launch livox_ros_driver2 msg_MID360s_launch.py
+The sources were copied from the former workspace package at `src/fast_calib2`.
+Standalone ROS nodes, bag readers, launch files, sample media, and Livox-specific
+dependencies are intentionally excluded because `calibutils` does not use them.
 
-# Launch camera driver (replace 7 with your camera index)
-ros2 launch hik_camera_ros2_driver hik_camera_launch.py camera_index:=1
-
-# Record bag
-ros2 bag record /perception/sensors/hik_camera_1/image /livox/lidar
-```
-
-Edit `src/fast_calib2/config/qr_params.yaml` (camera intrinsics, ROI, `bag_path`, etc.), then run:
-
-```bash
-source install/setup.bash
-
-# Single-scene calibration
-ros2 launch fast_calib calib.launch.py
-LD_LIBRARY_PATH=/lib/aarch64-linux-gnu:$LD_LIBRARY_PATH ros2 launch fast_calib calib.launch.py
-
-# Multi-scene joint calibration (collect at least three scenes first)
-ros2 launch fast_calib multi_calib.launch.py
-```
+These bundled components retain their original GPL-2.0-only licensing. See
+[`LICENSE`](LICENSE). The rest of `calibutils` remains under its existing license.

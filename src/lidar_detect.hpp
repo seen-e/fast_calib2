@@ -2014,9 +2014,9 @@ public:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr center_z0_pub_;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr center_pub_;
 
-    // 构造 LiDAR 检测器并读取参数、初始化调试点云发布器
-    LidarDetect(const rclcpp::Node::SharedPtr& node, Params &params)
-        : logger_(node->get_logger()),
+    // Construct a publisher-free detector for the reusable library.
+    LidarDetect(const rclcpp::Logger& logger, const Params& params)
+        : logger_(logger),
           filtered_cloud_(new pcl::PointCloud<Common::Point>),
           plane_cloud_(new pcl::PointCloud<Common::Point>),
           annulus_original_cloud_(new pcl::PointCloud<Common::Point>),
@@ -2043,6 +2043,12 @@ public:
         annulus_voxel_leaf_ = params.annulus_voxel_leaf;
         use_auto_lidar_roi_ = params.use_auto_lidar_roi;
 
+    }
+
+    // Construct the detector and debug publishers used by the original executable.
+    LidarDetect(const rclcpp::Node::SharedPtr& node, const Params& params)
+        : LidarDetect(node->get_logger(), params)
+    {
         filtered_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>("filtered_cloud", 1);
         plane_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>("plane_cloud", 1);
         annulus_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>("annulus_cloud", 1);

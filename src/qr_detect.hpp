@@ -27,8 +27,8 @@ class QRDetect
     cv::Mat cameraMatrix_;
     cv::Mat distCoeffs_;
 
-    QRDetect(const rclcpp::Node::SharedPtr& node, Params& params)
-      : logger_(node->get_logger())
+    QRDetect(const rclcpp::Logger& logger, const Params& params)
+      : logger_(logger)
     {
       marker_size_ = params.marker_size;
       delta_width_qr_center_ = params.delta_width_qr_center;
@@ -48,6 +48,11 @@ class QRDetect
       // Initialize QR dictionary
       dictionary_ = cv::aruco::getPredefinedDictionary(cv::aruco::DICT_6X6_250);
 
+    }
+
+    QRDetect(const rclcpp::Node::SharedPtr& node, const Params& params)
+      : QRDetect(node->get_logger(), params)
+    {
       qr_pub_ = node->create_publisher<sensor_msgs::msg::PointCloud2>("qr_cloud", 1);
     }
 
@@ -149,14 +154,22 @@ class QRDetect
 
       cv::Ptr<cv::aruco::DetectorParameters> parameters =
           cv::aruco::DetectorParameters::create();
-      parameters->cornerRefinementMethod = cv::aruco::CORNER_REFINE_SUBPIX;
+      // set tp use corner refinement for accuracy, values obtained
+      // for pixel coordinates are more accurate than the neaterst pixel
 
+    #if (CV_MAJOR_VERSION == 3 && CV_MINOR_VERSION <= 2) || CV_MAJOR_VERSION < 3
+      parameters->doCornerRefinement = true;
+    #else
+      parameters->cornerRefinementMethod = cv::aruco::CORNER_REFINE_SUBPIX;
+    #endif
+
+      // Detect markers
       std::vector<int> ids;
       std::vector<std::vector<cv::Point2f>> corners;
       cv::aruco::detectMarkers(image, dictionary_, corners, ids, parameters);
 
       // Draw detections if at least one marker detected
-      if (!ids.empty()) cv::aruco::drawDetectedMarkers(imageCopy_, corners, ids);
+      if (ids.size() > 0) cv::aruco::drawDetectedMarkers(imageCopy_, corners, ids);
 
       cv::Vec3d rvec(0, 0, 0), tvec(0, 0, 0);  // Vectors to store initial guess
       
@@ -165,22 +178,15 @@ class QRDetect
       // ids.size(): 4
       // Compute initial guess as average of individual markers poses
       if (ids.size() >= static_cast<std::size_t>(min_detected_markers_) &&
-          ids.size() <= TARGET_NUM_CIRCLES)
+        ids.size() <= static_cast<std::size_t>(TARGET_NUM_CIRCLES))
       {
+        // Estimate 3D position of the markers
         vector<Vec3d> rvecs, tvecs;
-        Vec3f rvec_sin(0, 0, 0), rvec_cos(0, 0, 0);
-        const std::vector<cv::Point3f> markerObjPoints = {
-          cv::Point3f(-0.5f,  0.5f, 0), cv::Point3f(0.5f,  0.5f, 0),
-          cv::Point3f( 0.5f, -0.5f, 0), cv::Point3f(-0.5f, -0.5f, 0)};
-        std::vector<cv::Point3f> objPoints;
-        for (const auto& p : markerObjPoints)
-          objPoints.emplace_back(p.x * marker_size_, p.y * marker_size_, 0);
-        for (size_t i = 0; i < corners.size(); ++i) {
-          cv::Vec3d r, t;
-          cv::solvePnP(objPoints, corners[i], cameraMatrix_, distCoeffs_, r, t);
-          rvecs.push_back(r);
-          tvecs.push_back(t);
-        }
+        // These vectors are accumulators; explicit zero initialization avoids
+        // undefined pose guesses when fewer than four markers are visible.
+        Vec3f rvec_sin(0.0F, 0.0F, 0.0F), rvec_cos(0.0F, 0.0F, 0.0F);
+        cv::aruco::estimatePoseSingleMarkers(corners, marker_size_, cameraMatrix_,
+                                            distCoeffs_, rvecs, tvecs);
 
         // Draw markers' axis and centers in color image (Debug purposes)
         for (std::size_t i = 0; i < ids.size(); ++i) {
@@ -212,10 +218,17 @@ class QRDetect
         // pcl::PointCloud<pcl::PointXYZ>::Ptr centers_cloud(new pcl::PointCloud<pcl::PointXYZ>);
         pcl::PointCloud<pcl::PointXYZ>::Ptr candidates_cloud(new pcl::PointCloud<pcl::PointXYZ>);
 
-        const int matched_markers = cv::aruco::estimatePoseBoard(
-            corners, ids, board, cameraMatrix_, distCoeffs_, rvec, tvec, true);
-        if (matched_markers == 0) {
-          RCLCPP_WARN(logger_, "Detected markers do not belong to the calibration board");
+    // Estimate 3D position of the board using detected markers
+    #if (CV_MAJOR_VERSION == 3 && CV_MINOR_VERSION <= 2) || CV_MAJOR_VERSION < 3
+        int valid = cv::aruco::estimatePoseBoard(corners, ids, board, cameraMatrix_,
+                                                distCoeffs_, rvec, tvec);
+    #else
+        const int valid = cv::aruco::estimatePoseBoard(corners, ids, board, cameraMatrix_,
+                                                distCoeffs_, rvec, tvec, true);
+    #endif
+
+        if (valid <= 0) {
+          RCLCPP_WARN(logger_, "[Mono] Board pose estimation failed. Skipping frame...");
           return;
         }
 
@@ -283,7 +296,7 @@ class QRDetect
         **/
         std::vector<std::vector<int>> groups;
         comb(candidates_cloud->size(), TARGET_NUM_CIRCLES, groups);
-        std::vector<double> groups_scores(groups.size());
+        std::vector<double> groups_scores(groups.size(), -1.0);  // -1: invalid; 0-1 normalized score
         // groups.size() 1
 
         for (std::size_t i = 0; i < groups.size(); ++i)
